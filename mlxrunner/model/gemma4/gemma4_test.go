@@ -3,13 +3,16 @@ package gemma4
 import (
 	"encoding/json"
 	"math"
+	"reflect"
 	"slices"
 	"testing"
 
 	"github.com/ollama/ollama/mlx"
 	"github.com/ollama/ollama/mlx/mlxtest"
 	"github.com/ollama/ollama/mlxrunner/batch"
+	"github.com/ollama/ollama/mlxrunner/cache"
 	"github.com/ollama/ollama/mlxrunner/model"
+	"github.com/ollama/ollama/mlxrunner/nn"
 )
 
 func TestParseSuppressTokens(t *testing.T) {
@@ -688,6 +691,25 @@ func TestNewCachesIncludesAllNonSharedLayers(t *testing.T) {
 	caches := m.NewCaches()
 	if got, want := len(caches), len(m.Layers); got != want {
 		t.Fatalf("len(NewCaches()) = %d, want %d", got, want)
+	}
+}
+
+func TestNoncausalAttentionHasNoWindowOrMask(t *testing.T) {
+	m := &Model{
+		Layers: []*DecoderLayer{
+			{IsSliding: true, KVShareDonor: -1},
+			{IsSliding: false, KVShareDonor: -1},
+		},
+		TextConfig: &TextConfig{SlidingWindow: 512, NoncausalAttention: true},
+	}
+	for i, c := range m.NewCaches() {
+		if _, ok := c.(*cache.KVCache); !ok {
+			t.Fatalf("layer %d cache = %T, want an unwindowed KV cache", i, c)
+		}
+	}
+	sliding, full := m.buildMasks(&batch.Batch{})
+	if !reflect.DeepEqual(sliding, nn.AttentionMask{}) || !reflect.DeepEqual(full, nn.AttentionMask{}) {
+		t.Fatalf("masks = %+v, %+v; want none", sliding, full)
 	}
 }
 

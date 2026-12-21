@@ -113,6 +113,53 @@ func TestAttentionIndependentCacheRows(t *testing.T) {
 	}
 }
 
+func TestNoncausalChunkedAttention(t *testing.T) {
+	mlxtest.Run(t, func(t *mlxtest.T) {
+		cfg := tinyMoEConfig()
+		cfg.FullRopeDims, cfg.FullRopeBase = 8, 10000
+		cfg.NoncausalAttention = true
+		weight := func(rows, cols int) *mlx.Array {
+			values := make([]float32, rows*cols)
+			for i := range values {
+				values[i] = float32((i*13)%31-15) * .02
+			}
+			return mlx.FromValues(values, rows, cols).AsType(mlx.DTypeBFloat16)
+		}
+		attn := &Attention{
+			QProj: nn.NewLinear(weight(16, 16), nil), KProj: nn.NewLinear(weight(8, 16), nil),
+			VProj: nn.NewLinear(weight(8, 16), nil), OProj: nn.NewLinear(weight(16, 16), nil),
+			QNormScaled: mlx.AddScalar(mlx.Zeros(mlx.DTypeBFloat16, 8), 1),
+			KNormScaled: mlx.AddScalar(mlx.Zeros(mlx.DTypeBFloat16, 8), 1),
+		}
+		values := make([]float32, 5*16)
+		for i := range values {
+			values[i] = float32((i*7)%29-14) * .04
+		}
+		x := mlx.FromValues(values, 1, 5, 16).AsType(mlx.DTypeBFloat16)
+		b := &batch.Batch{InputIDs: mlx.Zeros(mlx.DTypeInt32, 1, 5), SeqOffsets: []int32{0}, SeqQueryLens: []int32{5}}
+		run := func() []float32 {
+			c := cache.NewKVCache()
+			defer c.Free()
+			out, _ := attn.Forward(x, b, c, mlx.FromValues([]int32{0}, 1), 1, 5, false, cfg, nil, nn.AttentionMask{})
+			out = out.AsType(mlx.DTypeFloat32)
+			mlx.Eval(out)
+			return out.Floats()
+		}
+		whole := run()
+		defer func(n int) { noncausalQueryChunk = n }(noncausalQueryChunk)
+		noncausalQueryChunk = 2
+		chunked := run()
+		if len(whole) != 5*16 || len(chunked) != len(whole) {
+			t.Fatalf("output sizes %d and %d", len(whole), len(chunked))
+		}
+		for i := range whole {
+			if math.Abs(float64(whole[i]-chunked[i])) > .02*math.Max(math.Abs(float64(whole[i])), 1) {
+				t.Fatalf("element %d: chunked %g, whole %g", i, chunked[i], whole[i])
+			}
+		}
+	})
+}
+
 func TestAssistantIndependentCacheRows(t *testing.T) {
 	for _, ordered := range []bool{false, true} {
 		name := "full-vocabulary"

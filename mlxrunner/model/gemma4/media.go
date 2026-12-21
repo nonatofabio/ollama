@@ -259,6 +259,9 @@ func softRun(item batch.MediaItem) (start, end int) {
 // the sliding mask relaxes each image run intersecting the chunk while the
 // full-attention mask stays causal.
 func (m *Model) buildMasks(b *batch.Batch) (sliding, full nn.AttentionMask) {
+	if m.NoncausalAttention {
+		return nn.AttentionMask{}, nn.AttentionMask{}
+	}
 	sliding, full = nn.CausalMask(), nn.CausalMask()
 	if !m.BidirectionalVisionAttention || len(b.Media) == 0 {
 		return

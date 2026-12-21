@@ -76,6 +76,11 @@ type TextConfig struct {
 	QuantMode      string                            `json:"-"`
 	TensorQuant    map[string]*model.TensorQuantInfo `json:"-"`
 
+	// NoncausalAttention lets every query attend to every key of its
+	// forward, including later ones, and removes the sliding window from
+	// every layer. Decision models that read whole prompts set it.
+	NoncausalAttention bool `json:"-"`
+
 	// Computed fields.
 	BidirectionalVisionAttention bool       `json:"-"` // UseBidirectionalAttention == "vision"
 	SlidingScale                 float32    `json:"-"` // 1/sqrt(HeadDim) for sliding layers
@@ -701,6 +706,9 @@ func precomputeGemmaScaledWeights(m *Model) {
 	}
 }
 
+// NewModel builds a Gemma 4 model, for models that use it as a backbone.
+func NewModel(root *model.Root) (model.Model, error) { return newModel(root) }
+
 func newModel(root *model.Root) (model.Model, error) {
 	configData, err := root.Manifest.ReadConfig("config.json")
 	if err != nil {
@@ -1266,7 +1274,7 @@ func (m *Model) NewCaches() []cache.Cache {
 
 	caches := make([]cache.Cache, cacheLayers)
 	for i, layer := range m.Layers[:cacheLayers] {
-		if m.SlidingWindow > 0 && layer.IsSliding {
+		if m.SlidingWindow > 0 && layer.IsSliding && !m.NoncausalAttention {
 			caches[i] = cache.NewRotatingKVCache(int(m.SlidingWindow))
 		} else {
 			caches[i] = cache.NewKVCache()
@@ -1428,7 +1436,7 @@ func (a *Attention) Forward(x *mlx.Array, b *batch.Batch, c cache.Layer, positio
 			kv.history = c.(cache.Attention).Update(b, k, v)
 		} else {
 			kv.k, kv.v = k, v
-			if isSliding {
+			if isSliding && !cfg.NoncausalAttention {
 				kv.mask = nn.SlidingWindowMask(b, k.Dim(2), int(cfg.SlidingWindow), q.DType())
 			}
 		}
@@ -1443,7 +1451,11 @@ func (a *Attention) Forward(x *mlx.Array, b *batch.Batch, c cache.Layer, positio
 		opt = nn.WithKV(kv.k, kv.v, b.SeqQueryLens)
 		mask = mask.Intersect(kv.mask)
 	}
-	out = nn.ScaledDotProductAttention(b, q, scale, opt, nn.WithMask(mask))
+	if cfg.NoncausalAttention && int(L) > noncausalQueryChunk && b.InputIDs != nil && len(b.SeqQueryLens) == 1 && b.SeqQueryLens[0] == L {
+		out = noncausalChunkedAttention(b, q, scale, opt, nn.WithMask(mask))
+	} else {
+		out = nn.ScaledDotProductAttention(b, q, scale, opt, nn.WithMask(mask))
+	}
 	out = mlx.Reshape(mlx.Transpose(out, 0, 2, 1, 3), B, L, cfg.NumAttentionHeads*headDim)
 	if !mlx.MetalIsAvailable() {
 		// Force contiguous layout before OProj on CUDA where matmul handles
@@ -1451,6 +1463,28 @@ func (a *Attention) Forward(x *mlx.Array, b *batch.Batch, c cache.Layer, positio
 		out = mlx.Contiguous(out, false)
 	}
 	return a.OProj.Forward(out), kv
+}
+
+// noncausalQueryChunk bounds the attention scores of a long non-causal row.
+// No fused kernel serves Gemma 4's 512-wide full-attention heads, so one
+// 32K-token row would otherwise hold a 32K x 32K score matrix per head.
+var noncausalQueryChunk = 2048
+
+// noncausalChunkedAttention attends one unpadded row in query chunks. Without
+// a mask, every chunk sees all keys, so the output equals one whole call.
+func noncausalChunkedAttention(b *batch.Batch, q *mlx.Array, scale float32, opts ...nn.SDPAOption) *mlx.Array {
+	L := q.Dim(2)
+	parts := make([]*mlx.Array, 0, (L+noncausalQueryChunk-1)/noncausalQueryChunk)
+	for start := 0; start < L; start += noncausalQueryChunk {
+		end := min(L, start+noncausalQueryChunk)
+		chunk := &batch.Batch{
+			InputIDs:     b.InputIDs.Slice(mlx.Slice(), mlx.Slice(start, end)),
+			SeqOffsets:   []int32{b.SeqOffsets[0] + int32(start)},
+			SeqQueryLens: []int32{int32(end - start)},
+		}
+		parts = append(parts, nn.ScaledDotProductAttention(chunk, q.Slice(mlx.Slice(), mlx.Slice(), mlx.Slice(start, end), mlx.Slice()), scale, opts...))
+	}
+	return mlx.Concatenate(parts, 2)
 }
 
 func (m *MLP) Forward(x *mlx.Array) *mlx.Array {
