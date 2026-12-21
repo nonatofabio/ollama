@@ -66,7 +66,7 @@ func validateImages(images []api.ImageData) error {
 
 func Compile(req Request, encoding string) (*Compiled, error) {
 	switch encoding {
-	case "", "tev1", "clef", "strands", "kev", "pplx", "d3", "autotrust-decision", "d1", "nemotron-decision":
+	case "", "tev1", "clef", "strands", "strands-chat", "kev", "pplx", "d3", "autotrust-decision", "d1", "nemotron-decision":
 	default:
 		return nil, fmt.Errorf("unsupported decision encoding %q", encoding)
 	}
@@ -113,6 +113,13 @@ func Compile(req Request, encoding string) (*Compiled, error) {
 	if encoding == "d3" {
 		c := &Compiled{encoding: encoding}
 		if err := encodeD3(req, c); err != nil {
+			return nil, err
+		}
+		return c, nil
+	}
+	if encoding == "strands-chat" {
+		c := &Compiled{encoding: encoding}
+		if err := encodeStrandsChat(req, c); err != nil {
 			return nil, err
 		}
 		return c, nil
@@ -370,6 +377,8 @@ func (c *Compiled) Answer(model string, result llm.ScoreResponse) (Response, err
 			confidence = kevConfidence(p, f.typ)
 			confidence = roundKev(confidence)
 			score = roundKev(score)
+		} else if c.encoding == "strands-chat" {
+			confidence = strandsConfidence(p, f.typ)
 		} else if c.encoding == "pplx" || c.encoding == "nemotron-decision" {
 			winner := slices.Index(p, slices.Max(p))
 			if f.typ == "choice" {

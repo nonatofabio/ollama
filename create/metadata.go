@@ -80,6 +80,9 @@ func inferSafetensorsConfig(modelDir string, cfg sourceModelConfig, parserOverri
 		}
 	case "StrandsDeciderForDecision":
 		rendererName, decisionModel = "strands", true
+		if strings.HasPrefix(cfg.ModelType, "gemma4") {
+			rendererName = "strands-chat"
+		}
 	case "KevForDecision":
 		rendererName, decisionModel = "kev", true
 	// The staged architecture ID selects AutoTrust's decision runner for the

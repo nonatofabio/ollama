@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 
@@ -63,6 +64,75 @@ func TestCompileStrands(t *testing.T) {
 	}
 	if answer.Usage.InputTokens != 99 || answer.Usage.OutputTokens != 0 {
 		t.Fatal(answer.Usage)
+	}
+}
+
+func TestCompileStrandsChat(t *testing.T) {
+	var req Request
+	err := json.Unmarshal([]byte(`{"model":"v2","state":{"z":1e6,"a":["café & <x>",true,null]},"questions":{"team":{"type":"choice","instructions":"  Route it  ","criteria":{"z":" Last\n team ","a":null}},"yes":{"type":"noul","instructions":"Is it urgent?"},"rating":{"type":"score","instructions":["Rate it"],"criteria":["Low","High"]}}}`), &req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := Compile(req, "strands-chat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "{\n  \"z\": 1000000.0,\n  \"a\": [\n    \"café & <x>\",\n    true,\n    null\n  ]\n}"; c.Request.State != want {
+		t.Fatalf("state = %q", c.Request.State)
+	}
+	if len(c.Request.Rows) != 3 || len(c.Request.PointerRows) != 0 {
+		t.Fatal("expected one row per question")
+	}
+	for i, want := range []string{
+		"<question type=\"choice\">\nSelect exactly one option.\nRoute it\n<options>\nA. z — Last team\nB. a\n</options>\nAnswer with the code of one option.\n</question>",
+		"<question type=\"noul\">\nDecide whether the statement is true of the state.\nIs it urgent?\n<options>\nA. false — the statement does not hold for this state\nB. true — the statement holds for this state\n</options>\nAnswer with the code of one option.\n</question>",
+		"<question type=\"score\">\nRate the state against the ordered levels below (lowest first).\n[\n  \"Rate it\"\n]\n<options>\nA. 0 — Low\nB. 1 — High\n</options>\nAnswer with the code of one option.\n</question>",
+	} {
+		if row := c.Request.Rows[i]; row.Prompt != want || !slices.Equal(row.Candidates, []string{"A", "B"}) {
+			t.Fatalf("row %d = %q %v", i, row.Prompt, row.Candidates)
+		}
+	}
+	answer, err := c.Answer(req.Model, llm.ScoreResponse{Logits: [][]float32{{0, 2}, {0, 2}, {0, 2}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, _ := answer.Answers.Get("team")
+	if choice := v.(ChoiceAnswer); choice.Choice != "a" || math.Abs(choice.Confidence-0.7615941559557649) > 1e-8 {
+		t.Fatalf("wrong choice: %+v", choice)
+	}
+	v, _ = answer.Answers.Get("rating")
+	if score := v.(ScoreAnswer); math.Abs(score.Score-0.8807970779778824) > 1e-8 || math.Abs(score.Confidence-0.35194572633611465) > 1e-8 {
+		t.Fatalf("wrong score: %+v", score)
+	}
+
+	// The publisher accepts an empty or missing state, and v2 has no image path yet.
+	for _, state := range []string{`"state":"  ",`, ``} {
+		var empty Request
+		if err := json.Unmarshal([]byte(`{"model":"v2",`+state+`"questions":{"q":{"type":"noul","instructions":"Is 2 prime?"}}}`), &empty); err != nil {
+			t.Fatal(err)
+		}
+		if c, err := Compile(empty, "strands-chat"); err != nil || c.Request.State != "" {
+			t.Fatalf("state %q: %v", state, err)
+		}
+		empty.Images = []api.ImageData{[]byte("image")}
+		if _, err := Compile(empty, "strands-chat"); err == nil {
+			t.Fatal("accepted images")
+		}
+	}
+}
+
+func TestStrandsCodes(t *testing.T) {
+	seen := map[string]bool{}
+	for i := range 255 {
+		seen[strandsCode(i)] = true
+	}
+	if len(seen) != 255 || seen["GZ"] || !seen["GY"] || !seen["HA"] {
+		t.Fatalf("codes: %d distinct, GZ=%v", len(seen), seen["GZ"])
+	}
+	for i, want := range map[int]string{0: "A", 25: "Z", 26: "AA", 206: "GY", 207: "HA", 254: "IV"} {
+		if got := strandsCode(i); got != want {
+			t.Fatalf("code %d = %q, want %q", i, got, want)
+		}
 	}
 }
 

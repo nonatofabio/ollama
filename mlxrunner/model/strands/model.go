@@ -1,4 +1,5 @@
-// Package strands implements Strands Decider's Qwen3.5 pointer-head model.
+// Package strands implements Strands Decider: the v1 Qwen3.5 pointer-head model
+// and the v2 Gemma 4 token-readout model.
 package strands
 
 import (
@@ -30,6 +31,10 @@ type Model struct {
 func init() { model.Register("StrandsDeciderForDecision", newModel) }
 
 func newModel(root *model.Root) (model.Model, error) {
+	// v2 checkpoints describe their token readout in decision_config.json.
+	if _, ok := root.Manifest.ConfigLayer("decision_config.json"); ok {
+		return newReadoutModel(root)
+	}
 	cfg := config{Temperature: 1}
 	name := "strands_decider_config.json"
 	if _, ok := root.Manifest.ConfigLayer(name); !ok {

@@ -64,6 +64,14 @@ func Create(ctx context.Context, modelName, modelDir string, opts PipelineOption
 			return err
 		}
 	}
+	if strands, strandsErr := isStrandsDeciderV2(modelDir, inv.Config); strandsErr != nil {
+		return strandsErr
+	} else if strands {
+		inv, err = prepareStrandsInventory(inv)
+		if err != nil {
+			return err
+		}
+	}
 	if inv.Config.Architecture() == "Qwen3_5Model" {
 		format, formatErr := qwenDecisionFormat(modelDir)
 		if formatErr != nil {

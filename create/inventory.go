@@ -168,10 +168,15 @@ func SafetensorsWeightFiles(dir string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	if cfg.Architecture() != "Qwen3_5Model" {
-		return files, nil
+	if cfg.Architecture() == "Qwen3_5Model" {
+		return appendWeightSidecar(dir, files, "readout.safetensors", "Qwen decision")
 	}
-	return appendWeightSidecar(dir, files, "readout.safetensors", "Qwen decision")
+	if strands, err := isStrandsDeciderV2(dir, cfg); err != nil {
+		return nil, err
+	} else if strands {
+		return appendWeightSidecar(dir, files, "readout.safetensors", "Strands Decider")
+	}
+	return files, nil
 }
 
 func appendWeightSidecar(dir string, files []string, name, modelName string) ([]string, error) {

@@ -1032,9 +1032,9 @@ func (s *Server) SystemOneHandler(c *gin.Context) {
 		return
 	}
 	textLimit := 64 << 10
-	if m.Config.Renderer == "kev" || m.Config.Renderer == "d1" {
-		// Kev and d1 share the state across question rows and admit long
-		// states, which can exceed the generic decision prompt cap.
+	if m.Config.Renderer == "kev" || m.Config.Renderer == "d1" || m.Config.Renderer == "strands-chat" {
+		// Kev, d1 and Strands Decider v2 share the state across question rows
+		// and admit long states, which can exceed the generic decision prompt cap.
 		textLimit = 1 << 20
 	}
 	if textSize > textLimit {
@@ -1047,7 +1047,7 @@ func (s *Server) SystemOneHandler(c *gin.Context) {
 	}
 	var encoding string
 	switch m.Config.Renderer {
-	case "tev1", "clef", "strands", "kev", "pplx", "d3", "autotrust-decision", "d1", "nemotron-decision":
+	case "tev1", "clef", "strands", "strands-chat", "kev", "pplx", "d3", "autotrust-decision", "d1", "nemotron-decision":
 		encoding = m.Config.Renderer
 	}
 	compiled, err := decision.Compile(req, encoding)
